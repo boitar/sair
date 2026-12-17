@@ -1092,7 +1092,7 @@ function handleInspectorRoute(url, config) {
       },
       body: JSON.stringify({
         project: "SAIR (国行 Apple 智能大模型重写模组)",
-        version: "1.2.0",
+        version: "1.2.1",
         client_runtime: detectClient(),
         message: "All persistent settings have been reset to module defaults.",
         timestamp: new Date().toISOString()
@@ -1186,7 +1186,7 @@ function handleInspectorRoute(url, config) {
 
     const responsePayload = {
       project: "SAIR (国行 Apple 智能大模型重写模组)",
-      version: "1.2.0",
+      version: "1.2.1",
       client_runtime: clientRuntime,
       active_configuration: safeConfig,
       timestamp: new Date().toISOString()
