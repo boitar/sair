@@ -228,6 +228,9 @@ Keep the selected proxy client running and open these endpoints in Safari:
 | `timeout_siri` | `7` | Siri timeout in seconds, tuned for the client's roughly 6–8 second window. |
 | `timeout_vision` | `10` | Visual Intelligence timeout in seconds. |
 | `timeout_writing` | `15` | Writing Tools timeout in seconds. |
+| `reasoning_effort` | `low` | Advanced script option (configurable via Web console, `/sair/config`, `$argument`, or persistent key): console presets offer `none` / `low` / `medium` / `high` / `max` / `omit` (`minimal` / `xhigh` are also accepted via arguments or persistent keys and displayed dynamically when active). |
+| `max_tokens` | `400` | Advanced script option: maximum output token budget (`1024`–`2048` recommended with thinking enabled). |
+| `max_tokens_param` | `auto` | Advanced script option: token limit field strategy (`auto`, `max_tokens`, `max_completion_tokens`, or `omit`). |
 
 ### Configuration precedence
 
@@ -248,16 +251,24 @@ Supported persistent store keys:
 | `SAIR_FALLBACK` | `fallback` | `true` / `false` |
 | `SAIR_REASONING_EFFORT` | `reasoning_effort` | `none` / `low` / `medium` / `high` / `max` / `omit` |
 | `SAIR_MAX_TOKENS` | `max_tokens` | `400` (`1024`–`2048` recommended with thinking enabled) |
+| `SAIR_MAX_TOKENS_PARAM` | `max_tokens_param` | `auto` (default) / `max_tokens` / `max_completion_tokens` / `omit` |
 
 ### Default upstream request options
 
-The following defaults are written by [`scripts/sair_adapter.js`](scripts/sair_adapter.js); `reasoning_effort` and `max_tokens` can be overridden via the Web console or persistent keys:
+The following defaults are written by [`scripts/sair_adapter.js`](scripts/sair_adapter.js); `reasoning_effort`, `max_tokens`, and `max_tokens_param` can be overridden via the Web console, `/sair/config`, `$argument`, or persistent keys:
 
-| Option | Default value |
+| Option | Default behavior |
 | :--- | :--- |
 | `reasoning_effort` | `low` (omitted from payload when set to `omit`) |
-| `max_tokens` | `400` |
-| `temperature` | `0.7` |
+| `max_tokens` / `max_completion_tokens` | Default value `400`; field name controlled by `max_tokens_param` (`auto` sends `max_completion_tokens` for OpenAI GPT-5–9 / o1 / o3 / o4 models and `max_tokens` otherwise; `omit` sends neither) |
+| `temperature` | `0.7` (automatically omitted for OpenAI GPT-5–9 / o1 / o3 / o4 models to respect their default-only `temperature` constraint; also stripped on HTTP 400 adaptive retry for custom relay aliases) |
+
+### OpenAI GPT-5 / o-series compatibility
+
+- **Automatic detection (including relay prefixes)**: With `max_tokens_param=auto` (default), SAIR inspects the final model name segment after the last `/` to detect OpenAI `o1` / `o3` / `o4` and `gpt-5`–`gpt-9` IDs (such as `openai/gpt-5-mini` and `azure/o3-mini`), switches to `max_completion_tokens`, and omits the hardcoded `temperature: 0.7`. Models whose trailing segment does not match those prefixes (e.g., `gpt-4o`, `gpt-4.1`, `deepseek-flash`, `gemini-2.5-flash`, `ollama/llama3.2`) continue using `max_tokens` and `temperature: 0.7`.
+- **Runtime adaptive retry**: When a custom relay alias rejects `max_tokens`, `max_completion_tokens`, or `temperature` with an explicit parameter compatibility error (HTTP 400, or a response containing an explicit JSON `error` field on HTTP 422 / 200 / status 0) and at least 2 seconds remain in the scenario timeout budget, SAIR adapts the payload and retries automatically (at most 1 token-field switch in `auto` mode and at most 1 `temperature` removal for unsupported/default-only temperature constraints, capped at 2 retries total; auth/rate-limit/server errors and token/temperature numeric range errors are never retried).
+- **Manual override**: Selecting `max_tokens`, `max_completion_tokens`, or `omit` in the Web console (*Advanced Generation Parameters*), `/sair/config?max_tokens_param=...`, `$argument`, or `SAIR_MAX_TOKENS_PARAM` strictly locks the token field behavior without automatic switching.
+- **Reasoning token exhaustion diagnosis**: OpenAI GPT-5 / o-series reasoning tokens count against `max_completion_tokens`. If an empty completion occurs while `usage.completion_tokens_details.reasoning_tokens > 0` (especially with `finish_reason="length"`), SAIR surfaces a targeted diagnostic advising you to set `reasoning_effort` to `none`/`omit` or raise `max_tokens` (e.g., `1024`–`2048`).
 
 ## Provider configuration examples
 

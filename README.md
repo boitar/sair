@@ -234,6 +234,9 @@ https://prod-yabuli.qianwen.com/sair/reset
 | `timeout_siri` | `7` | Siri 问答超时秒数，默认值适配约 6~8 秒的客户端等待窗口。 |
 | `timeout_vision` | `10` | 视觉智能超时秒数。 |
 | `timeout_writing` | `15` | 写作工具超时秒数。 |
+| `reasoning_effort` | `low` | 高级脚本参数（支持 Web 控制台、`/sair/config`、`$argument` 与持久化 Key）：思考强度，控制台预设可选 `none` / `low` / `medium` / `high` / `max` / `omit`（通过参数或持久化 Key 亦可配置 `minimal` / `xhigh`，生效时控制台会自动回显）。 |
+| `max_tokens` | `400` | 高级脚本参数：最大输出 Token 上限数值（开启思考模式建议 `1024`~`2048`）。 |
+| `max_tokens_param` | `auto` | 高级脚本参数：Token 上限字段策略，可选 `auto`（默认，自动适配 OpenAI 新模型）、`max_tokens`、`max_completion_tokens`、`omit`（不发送）。 |
 
 ### 配置优先级
 
@@ -254,16 +257,24 @@ $persistentStore 覆写 > 客户端模块 / 插件参数 > 脚本默认值
 | `SAIR_FALLBACK` | `fallback` | `true` / `false` |
 | `SAIR_REASONING_EFFORT` | `reasoning_effort` | `none` / `low` / `medium` / `high` / `max` / `omit` |
 | `SAIR_MAX_TOKENS` | `max_tokens` | `400`（开启思考模式建议 `1024`~`2048`） |
+| `SAIR_MAX_TOKENS_PARAM` | `max_tokens_param` | `auto`（默认） / `max_tokens` / `max_completion_tokens` / `omit` |
 
 ### 默认上游请求参数
 
-以下参数默认由 [`scripts/sair_adapter.js`](scripts/sair_adapter.js) 写入上游请求，其中 `reasoning_effort` 与 `max_tokens` 可通过 Web 控制台或持久化 Key 覆盖：
+以下参数默认由 [`scripts/sair_adapter.js`](scripts/sair_adapter.js) 写入上游请求，其中 `reasoning_effort`、`max_tokens` 与 `max_tokens_param` 可通过 Web 控制台、`/sair/config`、`$argument` 或持久化 Key 覆盖：
 
-| 参数 | 默认值 |
+| 参数 | 默认值与行为 |
 | :--- | :--- |
 | `reasoning_effort` | `low`（设为 `omit` 时不发送） |
-| `max_tokens` | `400` |
-| `temperature` | `0.7` |
+| `max_tokens` / `max_completion_tokens` | 数值默认 `400`，发送字段由 `max_tokens_param` 控制（默认 `auto`：命中 OpenAI GPT-5~9 / o1 / o3 / o4 系列发 `max_completion_tokens`，其余发 `max_tokens`；设为 `omit` 时两者均不发送） |
+| `temperature` | `0.7`（命中 OpenAI GPT-5~9 / o1 / o3 / o4 系列时自动省略以兼容默认 `1` 限制；自定义别名报 HTTP 400 不支持时会自动省略重试） |
+
+### OpenAI GPT-5 / o 系列模型兼容说明
+
+- **自动识别新模型与中转前缀**：当 `max_tokens_param=auto`（默认）时，脚本会取模型名最后一个 `/` 后的末段进行匹配，自动识别 OpenAI `o1` / `o3` / `o4` 及 `gpt-5`~`gpt-9` 系列（兼容带路由前缀的模型名，如 `openai/gpt-5-mini`、`azure/o3-mini`），改用 `max_completion_tokens` 并自动省略硬编码的 `temperature: 0.7`；末段不匹配上述前缀的模型（如 `gpt-4o`、`gpt-4.1`、`deepseek-flash`、`gemini-2.5-flash`、`ollama/llama3.2` 等）继续使用 `max_tokens` 与 `temperature: 0.7`。
+- **自定义别名自适应重试**：如果第三方中转将 GPT-5 / o 系列映射为自定义别名，或旧代理不识别 `max_completion_tokens`，当上游在 HTTP 400（或含明确 JSON `error` 字段的 422 / 200 / 状态码 0 回包）中返回明确的参数兼容错误且剩余超时 ≥ 2 秒时，SAIR 会自动兼容修正并重试（`auto` 模式下最多切换一次 Token 字段，以及最多一次移除仅支持默认值的 `temperature`，总计最多 2 次重试；认证/限流/服务端错误以及 Token 或温度的数值范围越界错误绝不重试）。
+- **手动强制模式**：在 Web 控制台「高级生成参数」或 `/sair/config?max_tokens_param=...` 中手动指定 `max_tokens`、`max_completion_tokens` 或 `omit` 时，脚本会严格尊重手动配置，不再自动切换 Token 字段。
+- **思考 Token 消耗提示**：OpenAI GPT-5 / o 系列模型的内部推理 Token 同样计入 `max_completion_tokens`。若遇到模型返回空内容且 `usage.completion_tokens_details.reasoning_tokens > 0`（尤其是 `finish_reason="length"` 导致思考耗尽时），建议将 `reasoning_effort` 设为 `none` / `omit` 或调大最大输出 Token（如 `1024`~`2048`）。
 
 ## 主流服务商配置示例
 

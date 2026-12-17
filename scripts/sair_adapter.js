@@ -222,6 +222,484 @@ function normalizeReasoningEffort(val) {
   return allowed.indexOf(s) !== -1 ? s : "";
 }
 
+function normalizeMaxTokensParam(val) {
+  if (val === null || typeof val === "undefined") return "";
+  const s = String(val).trim().toLowerCase();
+  const allowed = ["auto", "max_tokens", "max_completion_tokens", "omit"];
+  return allowed.indexOf(s) !== -1 ? s : "";
+}
+
+function isOpenAINewGenModel(model) {
+  if (!model || typeof model !== "string") return false;
+  const normalized = model.trim().toLowerCase();
+  if (!normalized) return false;
+  const slashIdx = normalized.lastIndexOf("/");
+  const baseName = slashIdx !== -1 ? normalized.slice(slashIdx + 1).trim() : normalized;
+  if (!baseName) return false;
+  return /^(?:o[134](?:$|[-._:])|gpt-[5-9](?:$|[-._:]))/.test(baseName);
+}
+
+function resolveTokenLimitField(config) {
+  const mode = normalizeMaxTokensParam(config && config.max_tokens_param) || "auto";
+  if (mode === "omit") return "";
+  if (mode === "max_tokens" || mode === "max_completion_tokens") return mode;
+  return isOpenAINewGenModel(config && config.model) ? "max_completion_tokens" : "max_tokens";
+}
+
+function extractNumericHttpStatus(val) {
+  if (typeof val === "number" && Number.isInteger(val) && val >= 100 && val <= 599) {
+    return val;
+  }
+  if (typeof val === "string") {
+    const trimmed = val.trim().toLowerCase();
+    const m = trimmed.match(/^(?:(?:http|status|err)[_\s-]*)?(\d{3})$/);
+    if (m) {
+      const num = parseInt(m[1], 10);
+      if (num >= 100 && num <= 599) return num;
+    }
+  }
+  return 0;
+}
+
+function isExtraFieldTag(tag) {
+  const s = String(tag || "").trim().toLowerCase();
+  return s === "extra_forbidden" || s === "value_error.extra" || /(?:^|[._:-])extra_forbidden$/.test(s);
+}
+
+function extractUpstreamErrorInfo(resObj, bodyText) {
+  const messages = [];
+  const params = [];
+  const codes = [];
+  const types = [];
+  const statuses = [];
+
+  function collectErrorIdentifiers(obj) {
+    if (!obj || typeof obj !== "object") return;
+    const statusCandidates = [
+      obj.status,
+      obj.status_code,
+      obj.statusCode,
+      obj.http_status,
+      obj.code,
+      obj.error_code,
+      obj.errorCode,
+      obj.err_code
+    ];
+    for (let i = 0; i < statusCandidates.length; i++) {
+      const st = extractNumericHttpStatus(statusCandidates[i]);
+      if (st) statuses.push(st);
+    }
+
+    const codeCandidates = [obj.code, obj.status, obj.error_code, obj.errorCode, obj.err_code];
+    for (let i = 0; i < codeCandidates.length; i++) {
+      const val = codeCandidates[i];
+      if (typeof val === "string") {
+        const trimmed = val.trim();
+        if (trimmed && !extractNumericHttpStatus(trimmed)) {
+          codes.push(trimmed.toLowerCase());
+        }
+      }
+    }
+
+    if (typeof obj.type === "string" && obj.type.trim()) {
+      const trimmedType = obj.type.trim();
+      const typeStatus = extractNumericHttpStatus(trimmedType);
+      if (typeStatus) statuses.push(typeStatus);
+      else types.push(trimmedType.toLowerCase());
+    }
+  }
+
+  function collectErrorNode(node) {
+    if (!node) return;
+    if (typeof node === "string") {
+      const s = node.trim();
+      if (s) messages.push(s);
+      return;
+    }
+    if (typeof node !== "object") return;
+
+    collectErrorIdentifiers(node);
+
+    if (typeof node.message === "string" && node.message.trim()) {
+      messages.push(node.message.trim());
+    } else if (typeof node.msg === "string" && node.msg.trim()) {
+      messages.push(node.msg.trim());
+    } else if (typeof node.detail === "string" && node.detail.trim()) {
+      messages.push(node.detail.trim());
+    }
+
+    if (typeof node.param === "string" && node.param.trim()) {
+      params.push(node.param.trim().toLowerCase());
+    } else if (typeof node.parameter === "string" && node.parameter.trim()) {
+      params.push(node.parameter.trim().toLowerCase());
+    }
+  }
+
+  if (resObj && typeof resObj === "object") {
+    collectErrorIdentifiers(resObj);
+
+    if (resObj.error) {
+      collectErrorNode(resObj.error);
+      if (typeof resObj.error === "object" && resObj.error.metadata && resObj.error.metadata.raw) {
+        const rawMeta = resObj.error.metadata.raw;
+        if (typeof rawMeta === "string") {
+          try {
+            const nested = JSON.parse(rawMeta);
+            if (nested && typeof nested === "object") {
+              collectErrorIdentifiers(nested);
+              if (nested.error) collectErrorNode(nested.error);
+              else collectErrorNode(nested);
+            } else if (rawMeta.trim()) {
+              messages.push(rawMeta.trim());
+            }
+          } catch (ignore) {
+            if (rawMeta.trim()) messages.push(rawMeta.trim());
+          }
+        } else if (typeof rawMeta === "object") {
+          collectErrorIdentifiers(rawMeta);
+          if (rawMeta.error) collectErrorNode(rawMeta.error);
+          else collectErrorNode(rawMeta);
+        }
+      }
+    } else if (typeof resObj.detail === "string" && resObj.detail.trim()) {
+      messages.push(resObj.detail.trim());
+    } else if (Array.isArray(resObj.detail)) {
+      for (let i = 0; i < resObj.detail.length; i++) {
+        const item = resObj.detail[i];
+        if (!item || typeof item !== "object") continue;
+        if (typeof item.msg === "string" && item.msg.trim()) messages.push(item.msg.trim());
+        if (typeof item.type === "string" && item.type.trim()) codes.push(item.type.trim().toLowerCase());
+        if (Array.isArray(item.loc) && item.loc.length > 0) {
+          const lastLoc = String(item.loc[item.loc.length - 1] || "").trim().toLowerCase();
+          if (lastLoc) params.push(lastLoc);
+        }
+      }
+    } else if (typeof resObj.message === "string" && resObj.message.trim()) {
+      messages.push(resObj.message.trim());
+    }
+  } else if (bodyText) {
+    const trimmedBody = String(bodyText).trim();
+    if (trimmedBody) messages.push(trimmedBody);
+  }
+
+  return {
+    rawMessage: messages[0] || (bodyText ? String(bodyText) : ""),
+    message: messages.join(" ").toLowerCase(),
+    param: params[params.length - 1] || "",
+    params: params,
+    code: codes[codes.length - 1] || "",
+    codes: codes,
+    types: types,
+    statuses: statuses
+  };
+}
+
+// Tier 1: Transport, Auth, Rate-Limit, Server & Network Errors (never retry)
+function isNonRetryableCodeOrType(tag) {
+  const s = String(tag || "").trim().toLowerCase();
+  if (!s || isExtraFieldTag(s)) return false;
+  if (s === "forbidden" || /^(?:access|permission|auth|err)_?forbidden$/.test(s)) {
+    return true;
+  }
+  return /(?:rate_limit|too_many_requests|resource_exhausted|insufficient_quota|quota|billing|payment_required|(?:^|[._:-])auth(?:$|[_:-]|entication|orization)|unauthoriz|unauthenticated|permission_denied|permission_error|access_denied|invalid_api_key|api_key|server_error|internal_error|internal_server|service_unavailable|unavailable|overloaded|bad_gateway|gateway_timeout|etimedout|esockettimedout|econnreset|econnrefused|ehostunreach|enetunreach|timeout|timed_out|deadline_exceeded|model_not_found|not_found)/.test(s);
+}
+
+function isRetryableUpstreamError(upstreamStatus, errInfo) {
+  if (!errInfo) return false;
+
+  if (upstreamStatus !== 400 && upstreamStatus !== 422 && upstreamStatus !== 200 && upstreamStatus !== 0) {
+    return false;
+  }
+
+  const statuses = errInfo.statuses || [];
+  for (let i = 0; i < statuses.length; i++) {
+    const st = statuses[i];
+    if (st >= 401 && st !== 422) {
+      return false;
+    }
+  }
+
+  const allTags = (errInfo.codes || []).concat(errInfo.types || []);
+  for (let i = 0; i < allTags.length; i++) {
+    if (isNonRetryableCodeOrType(allTags[i])) {
+      return false;
+    }
+  }
+
+  const msg = errInfo.message || "";
+  if (/(?:\brate\s*limit(?:ed)?\b|\btoo\s+many\s+requests\b|\binsufficient\s+quota\b|\bquota\s+exceeded\b|\binvalid\s+api\s+key\b|\bincorrect\s+api\s+key\b|\bauthentication\s+failed\b|\bunauthorized\b|\bpermission\s+denied\b|\baccess\s+denied\b|\bservice\s+unavailable\b|\bbad\s+gateway\b|\binternal\s+server\s+error\b|\b(?:etimedout|esockettimedout|econnreset|econnrefused|ehostunreach|enetunreach)\b)/.test(msg)) {
+    return false;
+  }
+
+  return true;
+}
+
+// Tier 2: Explicit Numeric Value-Range & Context-Length Errors
+function hasNumericRangeBoundText(msg) {
+  return /(?:\b(?:must|should)\s+be\s+(?:at\s+(?:least|most)|between|greater|less|a\s+positive|an?\s+integer|<=|>=|<|>)|\bless\s+than\s+or\s+equal\b|\bgreater\s+than\s+or\s+equal\b|\bcannot\s+exceed\b|\bexceed(?:s|ed)?\s+(?:the\s+)?(?:max|limit|context|model|\d)|\b(?:max(?:imum)?|min(?:imum)?)\s+(?:is|allowed|value|limit)\s*(?:is\s*)?:?\s*-?\d|\btoo\s+(?:large|big|high|small|low)\b|\bout\s+of\s+range\b|\bvalues?\s+(?:above|below|over|under|greater|less|outside|exceeding)\b|\b(?:above|below|at\s+most|at\s+least|greater\s+than|less\s+than)\s+\d|(?:<=|>=|<|>)\s*-?\d)/.test(msg);
+}
+
+function isTokenValueRangeError(errInfo) {
+  const msg = (errInfo && errInfo.message) || "";
+  const allTags = ((errInfo && errInfo.codes) || []).concat((errInfo && errInfo.types) || []);
+
+  for (let i = 0; i < allTags.length; i++) {
+    const tag = allTags[i];
+    if (isExtraFieldTag(tag)) continue;
+    if (/(?:unsupported_value|invalid_value|value_error|range_error|context_length|token_limit|out_of_range|max_tokens_exceeded|above_max|below_min|too_large|too_small)/.test(tag)) {
+      return true;
+    }
+  }
+
+  if (hasNumericRangeBoundText(msg)) {
+    return true;
+  }
+
+  return /(?:\bunsupported\s+value\b|\binvalid\s+value\b|\bmaximum\s+context\s+length\b|\bcontext\s+length\b|\blower\s+max_(?:completion_)?tokens\b|\breduce\s+(?:the\s+)?(?:length|max_(?:completion_)?tokens)\b|\bvalue\s+['"]?-?\d+['"]?\s+(?:is\s+not\s+supported|not\s+supported|exceeds|is\s+invalid)\b)/.test(msg);
+}
+
+// Tier 3 & 4: Explicit Field Rejection & Directional Text Recommendation
+function splitErrorClauses(msg) {
+  if (!msg) return [];
+  return String(msg)
+    .split(/[.,;!\n?]+|\s+\bbut\b\s+|\s+\band\s+(?=(?:please\s+)?(?:use|prefer|specify|pass|set|switch|do\s+not|don't)\b)/)
+    .map(function(c) { return c.trim(); })
+    .filter(Boolean);
+}
+
+function recommendsTokenField(msg, targetField, otherField) {
+  if (!msg) return false;
+  const qTarget = "['\"`]?" + targetField + "['\"`]?";
+  const qOther = "['\"`]?" + otherField + "['\"`]?";
+
+  const sentences = String(msg).split(/[.;!\n?]+/);
+  const negatedTargetInSentence = new RegExp(
+    "\\b(?:do\\s+not|don't|cannot|can't|must\\s+not|never|should\\s+not|shouldn't|not)\\s+(?:use|prefer|specify|pass|set|include|send)\\s+(?:the\\s+)?(?:parameters?\\s+|fields?\\s+)?" + qTarget + "\\b"
+  );
+  const pairDoNotUseOtherInsteadOfTarget = new RegExp(
+    "\\b(?:do\\s+not|don't|cannot|can't|must\\s+not|never|should\\s+not|shouldn't)\\s+(?:use|prefer|specify|pass|set)\\s+(?:the\\s+)?(?:parameters?\\s+|fields?\\s+)?" + qOther + "\\s+(?:instead\\s+of|rather\\s+than)\\s+" + qTarget + "\\b"
+  );
+  const pairUseInsteadOf = new RegExp(
+    "\\b(?:use|prefer|specify|require[sd]?|switch\\s+to|pass|set)\\s+(?:the\\s+)?(?:parameters?\\s+|fields?\\s+)?" + qTarget + "\\s+(?:instead\\s+of|rather\\s+than)\\s+" + qOther + "\\b"
+  );
+  const pairInsteadOfUse = new RegExp(
+    "\\b(?:instead\\s+of|rather\\s+than)\\s+" + qOther + "[,:\\s]+(?:please\\s+)?(?:use|prefer|specify|switch\\s+to|pass|set)\\s+(?:the\\s+)?(?:parameters?\\s+|fields?\\s+)?" + qTarget + "\\b"
+  );
+  const pairReplaceWith = new RegExp(
+    "\\breplace\\s+" + qOther + "\\s+with\\s+" + qTarget + "\\b"
+  );
+  const pairTargetInsteadOf = new RegExp(
+    "\\b" + qTarget + "\\s+(?:(?:should\\s+be\\s+used|is\\s+required)\\s+)?(?:instead\\s+of|rather\\s+than)\\s+" + qOther + "\\b"
+  );
+  const pairInvertedInstead = new RegExp(
+    "\\b(?:instead\\s+of|rather\\s+than)\\s+" + qTarget + "\\b"
+  );
+
+  for (let i = 0; i < sentences.length; i++) {
+    const s = sentences[i].trim();
+    if (!s) continue;
+    if (negatedTargetInSentence.test(s)) continue;
+    if (pairDoNotUseOtherInsteadOfTarget.test(s)) return true;
+    if (pairUseInsteadOf.test(s) || pairInsteadOfUse.test(s) || pairReplaceWith.test(s) || pairTargetInsteadOf.test(s)) {
+      return true;
+    }
+  }
+
+  const clauses = splitErrorClauses(msg);
+  const negatedUseInClause = new RegExp(
+    "\\b(?:do\\s+not|don't|cannot|can't|must\\s+not|never|should\\s+not|shouldn't|not)\\s+(?:use|prefer|specify|pass|set|include|send)\\b[^.\\n,;]{0,25}\\b" + targetField + "\\b"
+  );
+  const singleUse = new RegExp(
+    "\\b(?:use|prefer|specify|require[sd]?|switch\\s+to|pass|set|replaced\\s+with)\\s+(?:the\\s+)?(?:parameters?\\s+|fields?\\s+)?" + qTarget + "\\b"
+  );
+  const singleSuffix = new RegExp(
+    "\\b" + qTarget + "\\s+(?:instead|is\\s+required|should\\s+be\\s+used)\\b"
+  );
+
+  for (let i = 0; i < clauses.length; i++) {
+    const c = clauses[i];
+    if (c.indexOf(targetField) === -1) continue;
+    if (c.indexOf(otherField) !== -1) continue;
+    if (pairInvertedInstead.test(c) || negatedUseInClause.test(c)) continue;
+    if (singleUse.test(c) || singleSuffix.test(c)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function isInRejectedParamList(msg, field) {
+  if (!msg || msg.indexOf(field) === -1) return false;
+  const listRe = /\b(?:unsupported|unrecognized|unknown|unexpected|disallowed|forbidden|extra)\s+(?:parameters?|arguments?|fields?|propert(?:y|ies)|inputs?)\s*:\s*([a-z0-9_'"`\s,&/-]+)/g;
+  const fieldRe = new RegExp("\\b" + field + "\\b");
+  let m;
+  while ((m = listRe.exec(msg)) !== null) {
+    const cleanSegment = m[1].split(/\b(?:use|prefer|specify|switch|instead|please|try|replace|supported|allowed|valid|accepted|expected|available|permitted|only|for\s+this|with\s+this)\b/)[0];
+    if (fieldRe.test(cleanSegment)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function explicitlyRejectsTokenParam(msg, field, otherField) {
+  if (!msg) return false;
+  if (isInRejectedParamList(msg, field)) return true;
+  const clauses = splitErrorClauses(msg);
+  const beforeField = new RegExp(
+    "(?:\\bunsupported(?!\\s+value)\\b|\\bdoes\\s+not\\s+support\\b|\\bdo\\s+not\\s+support\\b|\\bnot\\s+support(?:ed|ing)?\\b|\\bno\\s+longer\\s+support(?:s|ed)?\\b|\\b(?:do\\s+not|don't|cannot|can't|must\\s+not|never|should\\s+not|shouldn't)\\s+(?:use|pass|set|specify|include|send)\\b|\\bunrecognized\\b|\\bunknown\\s+(?:parameters?|arguments?|fields?|propert(?:y|ies))\\b|\\bunexpected\\s+(?:parameters?|arguments?|fields?|propert(?:y|ies)|keywords?)\\b|\\bdeprecated\\b|\\bdisallowed\\b|\\bextra\\s+inputs?\\b)[^.\\n,;]{0,45}\\b" + field + "\\b"
+  );
+  const afterField = new RegExp(
+    "\\b" + field + "\\b[^.\\n,;]{0,45}(?:\\bis\\s+not\\s+supported\\b|\\bnot\\s+supported\\b|\\bis\\s+unsupported\\b|\\bunsupported\\b(?!\\s+value)|\\bnot\\s+allowed\\b|\\bnot\\s+permitted\\b|\\bis\\s+unknown\\b|\\bunrecognized\\b|\\bunexpected\\b|\\bdeprecated\\b|\\bdisallowed\\b|\\bforbidden\\b)"
+  );
+
+  for (let i = 0; i < clauses.length; i++) {
+    const c = clauses[i];
+    if (c.indexOf(field) === -1) continue;
+    const m1 = c.match(beforeField);
+    if (m1 && (!otherField || m1[0].indexOf(otherField) === -1)) return true;
+    const m2 = c.match(afterField);
+    if (m2 && (!otherField || m2[0].indexOf(otherField) === -1)) return true;
+  }
+
+  return false;
+}
+
+function hasExplicitFieldRejectionTag(allTags) {
+  for (let i = 0; i < allTags.length; i++) {
+    const tag = allTags[i];
+    if (isExtraFieldTag(tag)) return true;
+    if (/(?:unsupported_param|unknown_param|unrecognized_param|unexpected_param|unknown_field|unrecognized_field|unknown_argument)/.test(tag)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isTokenParamSwitchError(errInfo, fromField, toField) {
+  if (isTokenValueRangeError(errInfo)) {
+    return false;
+  }
+
+  const msg = errInfo.message || "";
+  const params = errInfo.params || [];
+  const allTags = (errInfo.codes || []).concat(errInfo.types || []);
+
+  // Directional check: never switch away from a field explicitly recommended by upstream
+  if (recommendsTokenField(msg, fromField, toField)) {
+    return false;
+  }
+
+  // Tier 3: Structured field rejection on fromField
+  if (params.indexOf(fromField) !== -1 && hasExplicitFieldRejectionTag(allTags)) {
+    return true;
+  }
+
+  // Tier 4a: Explicit directional recommendation to toField
+  if (recommendsTokenField(msg, toField, fromField)) {
+    return true;
+  }
+
+  // Tier 4b: Structured param matches fromField + explicit parameter rejection verb
+  if (params.indexOf(fromField) !== -1 &&
+      /(?:\bunsupported(?!\s+value)\b|\bdoes\s+not\s+support\b|\bdo\s+not\s+support\b|\bnot\s+supported\b|\bis\s+unsupported\b|\bunrecognized\b|\bunknown\s+(?:parameters?|arguments?|fields?|propert(?:y|ies))\b|\bunexpected\s+(?:parameters?|arguments?|fields?|propert(?:y|ies))\b|\bnot\s+allowed\b|\bnot\s+permitted\b|\bextra\s+inputs?\b|\bdeprecated\b|\bdisallowed\b|\bforbidden\b)/.test(msg)) {
+    return true;
+  }
+
+  // Tier 4c: Clause-scoped plain-text rejection naming fromField
+  return explicitlyRejectsTokenParam(msg, fromField, toField);
+}
+
+function isUnsupportedTemperatureError(errInfo) {
+  const msg = errInfo.message || "";
+  const params = errInfo.params || [];
+  const allTags = (errInfo.codes || []).concat(errInfo.types || []);
+
+  // Strict "default-only" constraint (never matches informational "(default 1)" or "(default 1.5)")
+  const isExplicitDefaultOnly = /(?:\bonly\s+(?:the\s+)?default\b|\bdefault\s*(?:\(\s*1(?:\.0+)?\s*\)|1(?:\.0+)?)\s+(?:value\s+)?(?:is\s+supported|only)\b|\bmust\s+be\s+(?:the\s+default\b|1(?:\.0+)?(?:\s|$|[.,;)])))/.test(msg);
+
+  // Tier 2: Reject numeric range constraints unless upstream explicitly states default-only
+  if (hasNumericRangeBoundText(msg) && !isExplicitDefaultOnly) {
+    return false;
+  }
+
+  const hasTempUnsupportedTag = hasExplicitFieldRejectionTag(allTags) || allTags.some(function(tag) {
+    return /(?:unsupported_value|not_supported)/.test(tag);
+  });
+  const unsupportedVerb = isExplicitDefaultOnly || /(?:\bunsupported\b|\bdoes\s+not\s+support\b|\bdo\s+not\s+support\b|\bnot\s+supported\b|\bunrecognized\b|\bunknown\s+(?:parameters?|arguments?|fields?|propert(?:y|ies))\b|\bunexpected\s+(?:parameters?|arguments?|fields?|propert(?:y|ies))\b|\bnot\s+allowed\b|\bnot\s+permitted\b|\bextra\s+inputs?\b)/.test(msg);
+
+  // Tier 3: Structured temperature rejection
+  if (params.indexOf("temperature") !== -1 && (hasTempUnsupportedTag || unsupportedVerb)) {
+    return true;
+  }
+
+  // Tier 4: Textual temperature rejection (supports plural "parameters" and rejected field lists, clause-scoped)
+  if (isInRejectedParamList(msg, "temperature")) {
+    return true;
+  }
+  const clauses = splitErrorClauses(msg);
+  const beforeTemp = /(?:\bunsupported\s+(?:values?|parameters?)\b|\bdoes\s+not\s+support\b|\bdo\s+not\s+support\b|\bnot\s+support(?:ed|ing)?\b|\bonly\s+(?:the\s+)?default\b|\bunrecognized\b|\bunknown\s+(?:parameters?|arguments?|fields?|propert(?:y|ies))\b|\bunexpected\s+(?:parameters?|arguments?|fields?|propert(?:y|ies)|keywords?)\b|\bextra\s+inputs?\b)[^.\n,;]{0,45}\btemperature\b/;
+  const afterTemp = /\btemperature\b[^.\n,;]{0,60}(?:\bis\s+not\s+supported\b|\bnot\s+supported\b|\bis\s+unsupported\b|\bunsupported\b|\bdoes\s+not\s+support\b|\bonly\s+(?:the\s+)?default\b|\bnot\s+allowed\b|\bnot\s+permitted\b|\bunrecognized\b|\bis\s+unknown\b|\bunexpected\b|\bmust\s+be\s+(?:the\s+default\b|1(?:\.0+)?(?:\s|$|[.,;)])))/;
+
+  for (let i = 0; i < clauses.length; i++) {
+    const c = clauses[i];
+    if (c.indexOf("temperature") === -1) continue;
+    if (beforeTemp.test(c) || afterTemp.test(c)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function planAdaptiveRetry(payload, errInfo, config, retryState) {
+  if (!payload || !errInfo || !retryState || retryState.totalRetries >= 2) {
+    return null;
+  }
+
+  const mode = normalizeMaxTokensParam(config && config.max_tokens_param) || "auto";
+  const nextPayload = Object.assign({}, payload);
+  const reasons = [];
+  let switchedTokenField = false;
+  let removedTemperature = false;
+
+  const hasMaxTokens = Object.prototype.hasOwnProperty.call(nextPayload, "max_tokens");
+  const hasMaxCompletionTokens = Object.prototype.hasOwnProperty.call(nextPayload, "max_completion_tokens");
+
+  if (mode === "auto" && !retryState.tokenFieldSwitched) {
+    if (hasMaxTokens && !hasMaxCompletionTokens && isTokenParamSwitchError(errInfo, "max_tokens", "max_completion_tokens")) {
+      nextPayload.max_completion_tokens = nextPayload.max_tokens;
+      delete nextPayload.max_tokens;
+      switchedTokenField = true;
+      reasons.push("max_tokens->max_completion_tokens");
+    } else if (hasMaxCompletionTokens && !hasMaxTokens && isTokenParamSwitchError(errInfo, "max_completion_tokens", "max_tokens")) {
+      nextPayload.max_tokens = nextPayload.max_completion_tokens;
+      delete nextPayload.max_completion_tokens;
+      switchedTokenField = true;
+      reasons.push("max_completion_tokens->max_tokens");
+    }
+  }
+
+  if (!retryState.temperatureRemoved &&
+      Object.prototype.hasOwnProperty.call(nextPayload, "temperature") &&
+      isUnsupportedTemperatureError(errInfo)) {
+    delete nextPayload.temperature;
+    removedTemperature = true;
+    reasons.push("omit_temperature");
+  }
+
+  if (reasons.length === 0) {
+    return null;
+  }
+
+  return {
+    nextPayload: nextPayload,
+    switchedTokenField: switchedTokenField,
+    removedTemperature: removedTemperature,
+    reasons: reasons
+  };
+}
+
 function normalizeHttpTimeout(rawTimeout, unit) {
   const num = Number(rawTimeout);
   const seconds = (Number.isFinite(num) && num > 0) ? (num > 500 ? num / 1000 : num) : 10;
@@ -244,6 +722,7 @@ function getConfiguration() {
     timeout_vision: 10,      // seconds for Visual Intelligence
     reasoning_effort: "low", // "omit" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
     max_tokens: 400,
+    max_tokens_param: "auto", // "auto" | "max_tokens" | "max_completion_tokens" | "omit"
     siri_persona_enabled: true,
     siri_prompt: "你是由 Apple 智能调用的专属伙伴。请直接、自然、口语化地回答用户指令，简明扼要，重点突出，切勿输出多余开场白或客套话。避免使用任何动作描写括号，以便语音自然播报。"
   };
@@ -271,6 +750,10 @@ function getConfiguration() {
   }
   if (isValidArg(argumentMap.max_tokens)) {
     defaults.max_tokens = parsePositiveInt(argumentMap.max_tokens, 400);
+  }
+  if (isValidArg(argumentMap.max_tokens_param)) {
+    const paramMode = normalizeMaxTokensParam(argumentMap.max_tokens_param);
+    if (paramMode) defaults.max_tokens_param = paramMode;
   }
   if (isValidArg(argumentMap.siri_prompt)) defaults.siri_prompt = String(argumentMap.siri_prompt);
   if (isValidArg(argumentMap.siri_persona_enabled)) {
@@ -303,6 +786,11 @@ function getConfiguration() {
   }
   const psMaxTokens = readPersistent("SAIR_MAX_TOKENS");
   if (psMaxTokens) defaults.max_tokens = parsePositiveInt(psMaxTokens, 400);
+  const psMaxTokensParam = readPersistent("SAIR_MAX_TOKENS_PARAM");
+  if (psMaxTokensParam) {
+    const paramMode = normalizeMaxTokensParam(psMaxTokensParam);
+    if (paramMode) defaults.max_tokens_param = paramMode;
+  }
   const psSiriPrompt = readPersistent("SAIR_SIRI_PROMPT");
   if (psSiriPrompt !== null && psSiriPrompt !== undefined && psSiriPrompt !== "") defaults.siri_prompt = psSiriPrompt;
   const psPersonaEnabled = readPersistent("SAIR_SIRI_PERSONA_ENABLED");
@@ -589,7 +1077,7 @@ function handleInspectorRoute(url, config) {
     const keys = [
       "SAIR_ENDPOINT", "SAIR_API_KEY", "SAIR_MODEL", "SAIR_NOTIFY",
       "SAIR_FALLBACK", "SAIR_TIMEOUT_SIRI", "SAIR_TIMEOUT_WRITING", "SAIR_TIMEOUT_VISION",
-      "SAIR_REASONING_EFFORT", "SAIR_MAX_TOKENS",
+      "SAIR_REASONING_EFFORT", "SAIR_MAX_TOKENS", "SAIR_MAX_TOKENS_PARAM",
       "SAIR_SIRI_PROMPT", "SAIR_SIRI_PERSONA_ENABLED"
     ];
     for (const k of keys) {
@@ -644,6 +1132,13 @@ function handleInspectorRoute(url, config) {
         if (parsedMaxTokens > 0) {
           writePersistent(String(parsedMaxTokens), "SAIR_MAX_TOKENS");
           updatedKeys.push("max_tokens");
+        }
+      }
+      if (query.max_tokens_param !== undefined) {
+        const paramMode = normalizeMaxTokensParam(query.max_tokens_param);
+        if (paramMode) {
+          writePersistent(paramMode, "SAIR_MAX_TOKENS_PARAM");
+          updatedKeys.push("max_tokens_param");
         }
       }
       if (query.siri_prompt !== undefined) { writePersistent(query.siri_prompt, "SAIR_SIRI_PROMPT"); updatedKeys.push("siri_prompt"); }
@@ -732,6 +1227,7 @@ function renderWebConfigDashboard(config, clientRuntime, updateNotice) {
   const timeoutVision = parsePositiveInt(config.timeout_vision, 10);
   const reasoningEffortVal = normalizeReasoningEffort(config.reasoning_effort) || "low";
   const maxTokensVal = parsePositiveInt(config.max_tokens, 400);
+  const maxTokensParamVal = normalizeMaxTokensParam(config.max_tokens_param) || "auto";
   const extraEffortOption = (reasoningEffortVal === "minimal" || reasoningEffortVal === "xhigh")
     ? `<option value="${reasoningEffortVal}" selected>${reasoningEffortVal} (当前自定义)</option>`
     : "";
@@ -1353,7 +1849,16 @@ function renderWebConfigDashboard(config, clientRuntime, updateNotice) {
             <input type="text" id="max_tokens" name="max_tokens" inputmode="numeric" value="${maxTokensVal}" placeholder="400" />
           </div>
         </div>
-        <div class="field-hint" style="margin-bottom:16px;">💡 思考模型（如 deepseek-flash）的 max_tokens 同时包含思考链与正文；若开启思考模式建议调大至 1024~2048，Siri 场景建议设为 none 以降低超时风险。</div>
+        <div class="form-group" style="margin-top:4px;margin-bottom:6px;">
+          <label class="form-label" for="max_tokens_param">Token 上限字段 (max_tokens_param)</label>
+          <select id="max_tokens_param" name="max_tokens_param">
+            <option value="auto" ${maxTokensParamVal === "auto" ? "selected" : ""}>auto (自动识别 · 推荐)</option>
+            <option value="max_tokens" ${maxTokensParamVal === "max_tokens" ? "selected" : ""}>max_tokens (传统通用字段)</option>
+            <option value="max_completion_tokens" ${maxTokensParamVal === "max_completion_tokens" ? "selected" : ""}>max_completion_tokens (OpenAI GPT-5 / o 系列)</option>
+            <option value="omit" ${maxTokensParamVal === "omit" ? "selected" : ""}>omit (不发送 Token 上限字段)</option>
+          </select>
+        </div>
+        <div class="field-hint" style="margin-bottom:16px;">💡 <code>auto</code> 会自动为 OpenAI GPT-5 / o1 / o3 / o4 系列改发 <code>max_completion_tokens</code>（并省略固定 <code>temperature</code>），中转别名报 400 时也会自动兼容重试。思考模型（如 OpenAI o / GPT-5 系列、deepseek-flash）的 Token 上限同时包含思考链与正文；若开启思考模式建议调大至 1024~2048，Siri 场景建议设为 none 或 omit 以降低超时风险。</div>
 
         <div class="btn-row">
           <button type="button" class="btn btn-primary" id="btnSave" onclick="saveConfig(event)">
@@ -1500,6 +2005,7 @@ function renderWebConfigDashboard(config, clientRuntime, updateNotice) {
       params.append("timeout_vision", document.getElementById("timeout_vision").value.trim());
       params.append("reasoning_effort", document.getElementById("reasoning_effort").value);
       params.append("max_tokens", document.getElementById("max_tokens").value.trim());
+      params.append("max_tokens_param", document.getElementById("max_tokens_param").value);
       params.append("siri_persona_enabled", document.getElementById("siri_persona_enabled").checked ? "true" : "false");
       params.append("siri_prompt", document.getElementById("siri_prompt").value.trim());
       params.append("format", "json");
@@ -2154,79 +2660,163 @@ function replaceStreamText(originalSseBody, replyText, userPrompt, scenario) {
     reqHeaders["Authorization"] = "Bearer " + config.api_key;
   }
 
+  const isNewGenOpenAI = isOpenAINewGenModel(config.model);
+  const tokenField = resolveTokenLimitField(config);
   const chatPayload = {
     model: config.model,
     messages: [
       { role: "system", content: systemPrompt },
       { role: "user", content: userContent }
-    ],
-    max_tokens: config.max_tokens,
-    temperature: 0.7
+    ]
   };
+  if (tokenField) {
+    chatPayload[tokenField] = config.max_tokens;
+  }
+  if (!isNewGenOpenAI) {
+    chatPayload.temperature = 0.7;
+  }
   if (config.reasoning_effort && config.reasoning_effort !== "omit") {
     chatPayload.reasoning_effort = config.reasoning_effort;
   }
 
-  fetchHttp({
-    method: "POST",
-    url: config.endpoint,
-    headers: reqHeaders,
-    body: JSON.stringify(chatPayload),
-    timeout: targetTimeout
-  }, function(error, response, data) {
-    const bodyText = normalizeBodyToString(data);
-    const upstreamStatus = response ? Number(response.status || response.statusCode || 0) : 0;
-    if (error || !bodyText) {
-      const detail = error || (upstreamStatus ? `空响应 (HTTP ${upstreamStatus})` : "空响应");
-      finishWith(null, true, `上游网关连接失败: ${detail}`);
-      return;
-    }
+  const requestStartedAt = Date.now();
+  const retryState = {
+    tokenFieldSwitched: false,
+    temperatureRemoved: false,
+    totalRetries: 0
+  };
 
-    try {
-      const resObj = JSON.parse(bodyText);
-      if (resObj.error) {
-        finishWith(null, true, `模型返回错误: ${resObj.error.message || JSON.stringify(resObj.error)}`);
+  function dispatchChatCompletion(payload, timeoutSec) {
+    fetchHttp({
+      method: "POST",
+      url: config.endpoint,
+      headers: reqHeaders,
+      body: JSON.stringify(payload),
+      timeout: timeoutSec
+    }, function(error, response, data) {
+      if (finished) return;
+
+      const bodyText = normalizeBodyToString(data);
+      const upstreamStatus = response ? Number(response.status || response.statusCode || 0) : 0;
+      if (error || !bodyText) {
+        const detail = error || (upstreamStatus ? `空响应 (HTTP ${upstreamStatus})` : "空响应");
+        finishWith(null, true, `上游网关连接失败: ${detail}`);
         return;
       }
 
-      if (upstreamStatus >= 400) {
-        finishWith(null, true, `上游返回 HTTP ${upstreamStatus}: ${bodyText.slice(0, 120)}`);
-        return;
+      let resObj = null;
+      let parseError = null;
+      try {
+        resObj = JSON.parse(bodyText);
+      } catch (e) {
+        parseError = e;
       }
 
-      let replyText = "";
-      if (resObj.choices && resObj.choices[0] && resObj.choices[0].message) {
-        const msg = resObj.choices[0].message;
-        if (typeof msg.content === "string") {
-          replyText = msg.content;
-        } else if (Array.isArray(msg.content)) {
-          replyText = msg.content
-            .map(function(part) { return part && typeof part === "object" ? (part.text || "") : String(part || ""); })
-            .join("");
-        } else if (msg.content !== null && typeof msg.content !== "undefined") {
-          replyText = String(msg.content);
-        }
+      const isExplicitErrorObj = !!(resObj && typeof resObj === "object" && resObj.error);
+      const isRetryEligibleStatus = upstreamStatus === 400 ||
+        ((upstreamStatus === 0 || upstreamStatus === 200 || upstreamStatus === 422) && isExplicitErrorObj);
 
-        if (!replyText.trim()) {
-          const finishReason = resObj.choices[0].finish_reason || "empty";
-          if (msg.reasoning_content) {
-            finishWith(null, true, `模型思考耗尽导致输出为空 (${finishReason}): 请将 reasoning_effort 设为 none 或调大 max_tokens`);
-          } else {
-            finishWith(null, true, `模型返回空内容 (${finishReason})`);
+      if (isRetryEligibleStatus && (isExplicitErrorObj || upstreamStatus === 400)) {
+        const errInfo = extractUpstreamErrorInfo(resObj, bodyText);
+        if (isRetryableUpstreamError(upstreamStatus, errInfo)) {
+          const retryPlan = planAdaptiveRetry(payload, errInfo, config, retryState);
+          if (retryPlan) {
+            const elapsedSec = Math.max(0, (Date.now() - requestStartedAt) / 1000);
+            const remainingSec = targetTimeout - elapsedSec;
+            if (remainingSec >= 2) {
+              const nextTimeout = Math.max(2, Math.floor(remainingSec * 10) / 10);
+              retryState.totalRetries += 1;
+              if (retryPlan.switchedTokenField) retryState.tokenFieldSwitched = true;
+              if (retryPlan.removedTemperature) retryState.temperatureRemoved = true;
+              if (typeof console !== "undefined" && typeof console.log === "function") {
+                console.log(`[SAIR] Adaptive retry #${retryState.totalRetries} (${retryPlan.reasons.join(", ")}), remaining timeout: ${nextTimeout}s`);
+              }
+              dispatchChatCompletion(retryPlan.nextPayload, nextTimeout);
+              return;
+            }
           }
+        }
+      }
+
+      if (parseError) {
+        if (upstreamStatus >= 400) {
+          finishWith(null, true, `上游返回 HTTP ${upstreamStatus}: ${bodyText.slice(0, 120)}`);
+        } else {
+          finishWith(null, true, `回包结构注入异常: ${String(parseError)}`);
+        }
+        return;
+      }
+
+      if (!resObj || typeof resObj !== "object") {
+        if (upstreamStatus >= 400) {
+          finishWith(null, true, `上游返回 HTTP ${upstreamStatus}: ${bodyText.slice(0, 120)}`);
+        } else {
+          finishWith(null, true, `回包结构注入异常: 上游返回无效 JSON (${bodyText.slice(0, 80)})`);
+        }
+        return;
+      }
+
+      try {
+        if (isExplicitErrorObj) {
+          const errMsg = typeof resObj.error === "string"
+            ? resObj.error
+            : (resObj.error.message || JSON.stringify(resObj.error));
+          finishWith(null, true, `模型返回错误: ${errMsg}`);
           return;
         }
-      } else {
-        replyText = bodyText;
+
+        if (upstreamStatus >= 400) {
+          finishWith(null, true, `上游返回 HTTP ${upstreamStatus}: ${bodyText.slice(0, 120)}`);
+          return;
+        }
+
+        let replyText = "";
+        if (resObj.choices && resObj.choices[0] && resObj.choices[0].message) {
+          const msg = resObj.choices[0].message;
+          if (typeof msg.content === "string") {
+            replyText = msg.content;
+          } else if (Array.isArray(msg.content)) {
+            replyText = msg.content
+              .map(function(part) { return part && typeof part === "object" ? (part.text || "") : String(part || ""); })
+              .join("");
+          } else if (msg.content !== null && typeof msg.content !== "undefined") {
+            replyText = String(msg.content);
+          }
+
+          if (!replyText.trim()) {
+            const finishReason = resObj.choices[0].finish_reason || "empty";
+            const reasoningTokens = Number(
+              resObj.usage &&
+              resObj.usage.completion_tokens_details &&
+              resObj.usage.completion_tokens_details.reasoning_tokens
+            ) || 0;
+            if (msg.reasoning_content || reasoningTokens > 0) {
+              const detailHint = reasoningTokens > 0 ? `, reasoning_tokens=${reasoningTokens}` : "";
+              const isExhausted = finishReason === "length" || finishReason === "max_tokens" || (!!msg.reasoning_content && finishReason === "empty");
+              if (isExhausted) {
+                finishWith(null, true, `模型思考耗尽导致输出为空 (${finishReason}${detailHint}): 请将 reasoning_effort 设为 none/omit 或调大最大输出 Token`);
+              } else {
+                finishWith(null, true, `模型返回空内容 (${finishReason}${detailHint}): 检测到推理 Token 消耗，可能存在输出预算不足或内容过滤，建议将 reasoning_effort 设为 none/omit 或调大最大输出 Token`);
+              }
+            } else {
+              finishWith(null, true, `模型返回空内容 (${finishReason})`);
+            }
+            return;
+          }
+        } else {
+          replyText = bodyText;
+        }
+
+        const safePreview = replyText.length > 40 ? replyText.slice(0, 40) + "..." : replyText;
+        notify(config, "SAIR 生成完成", `模型: ${config.model}`, safePreview, false);
+
+        const modifiedBody = replaceStreamText(realBody, replyText, prompt, scenario);
+        finishWith(modifiedBody);
+      } catch (e) {
+        finishWith(null, true, `回包结构注入异常: ${String(e)}`);
       }
+    });
+  }
 
-      const safePreview = replyText.length > 40 ? replyText.slice(0, 40) + "..." : replyText;
-      notify(config, "SAIR 生成完成", `模型: ${config.model}`, safePreview, false);
-
-      const modifiedBody = replaceStreamText(realBody, replyText, prompt, scenario);
-      finishWith(modifiedBody);
-    } catch (e) {
-      finishWith(null, true, `回包结构注入异常: ${String(e)}`);
-    }
-  });
+  dispatchChatCompletion(chatPayload, targetTimeout);
 })();
