@@ -4,7 +4,7 @@
 
 <br />
 
-[![Platform](https://img.shields.io/badge/iOS-27.3%2B-A855F7?style=flat-square&logo=apple&logoColor=white)](#环境要求)
+[![Platform](https://img.shields.io/badge/iOS-27.3_(24C69)-A855F7?style=flat-square&logo=apple&logoColor=white)](#环境要求)
 [![Surge](https://img.shields.io/badge/Surge-Module-38BDF8?style=flat-square)](#手动安装-surge-模块)
 [![Loon](https://img.shields.io/badge/Loon-Plugin-8B5CF6?style=flat-square)](#手动安装-loon-插件)
 [![Stash](https://img.shields.io/badge/Stash-Override-10B981?style=flat-square)](#手动安装-stash-覆写)
@@ -18,7 +18,7 @@
 
 <p align="center">
   <b>Your Intelligence. Your Models.</b><br />
-  专为中国大陆版 Apple 智能（iOS 27.3+）打造的轻量化、零依赖自定义大模型请求重写插件与模组
+  专为中国大陆版 Apple 智能（仅支持 iOS 27.3（24C69），27.3.1+ 不再支持）打造的轻量化、零依赖自定义大模型请求重写插件与模组
 </p>
 
 <p align="center">
@@ -38,6 +38,16 @@
 </div>
 
 ---
+
+> [!WARNING]
+> **iOS 27.3.1（`24C101`）/ macOS 27.3.1 兼容性警示（[#3](https://github.com/boitar/sair/issues/3)）**
+>
+> Apple 于 2026-12-21 发布的 **iOS 27.3.1（`24C101`）** 及 **macOS 27.3.1** 将私有框架 `Anvil.framework` 升级至 `112.0.1`，新增 `Anvil.SystemTrustedRootsSessionDelegate` 强制校验 TLS 证书链必须锚定于**系统内置根证书库（System Trust Store）**，阻断了所有代理客户端安装的用户自签 MITM CA（系统日志报错 `Rejecting TLS chain not anchored to a system root`，前端表现为「模型不可用」）。
+>
+> - **当前状态**：非越狱 iOS 27.3.1+ 设备在代理/脚本层暂无绕过方案；SAIR 当前仅支持 **iOS 27.3（`24C69`）**。
+> - **已升级用户临时恢复**：如需恢复官方原生千问，请暂时**停用 SAIR 模块/插件**，或将 `prod-yabuli.qianwen.com` 移出客户端的 MITM 域名列表。
+> - **安全补丁提醒**：iOS 27.3.1 修复了含在野利用风险的高危安全漏洞（`CVE-2026-145459` / `CVE-2026-114015` / `CVE-2026-145443`），是否停留或降级请自行权衡安全风险。
+> - **详情与进展追踪**：见 [https://github.com/boitar/sair/issues/3](https://github.com/boitar/sair/issues/3)。
 
 ## 项目简介
 
@@ -104,7 +114,7 @@ sequenceDiagram
 
 ### 环境要求
 
-1. **设备与系统**：运行 iOS 27.3+、已启用国行 Apple 智能的 iPhone 或 iPad。
+1. **设备与系统**：运行 **iOS 27.3（24C69）**、已启用国行 Apple 智能的 iPhone 或 iPad（**27.3.1+ 不再支持**，详见顶部公告与 [Issue #3](https://github.com/boitar/sair/issues/3)）。
 2. **代理客户端**：Surge iOS 5.x+、Loon 3.5.1+、Stash 2.5+、Shadowrocket 最新版、Quantumult X 1.0.30+ 或 Egern 最新版（开启 **MITM** 与 **脚本/重写** 功能）。
 3. **证书信任**：在“设置 → 通用 → 关于本机 → 证书信任设置”中完全信任所选客户端的 MITM CA 根证书。
 4. **模型凭证**：准备一个支持 OpenAI `/v1/chat/completions` 的上游服务和 API Key。
@@ -374,6 +384,17 @@ SAIR/
 <br />
 
 Surge、Loon、Stash、Shadowrocket、Quantumult X 与 Egern 均已完成专用配置适配与统一脚本运行时支持，直接通过上方表格导入对应文件即可使用。
+</details>
+
+<details>
+<summary><b>4. iOS 27.3.1 提示“模型不可用”或报错 Rejecting TLS chain not anchored to a system root 怎么办？</b></summary>
+<br />
+
+这是 Apple 在 iOS 27.3.1（`24C101`）/ macOS 27.3.1 引入的系统级限制：`/System/Library/PrivateFrameworks/Anvil.framework/Anvil`（`112.0.1`）新增了 `Anvil.SystemTrustedRootsSessionDelegate`，通过 `SecTrustStoreForDomain` / `SecTrustStoreContains` 强制要求 TLS 证书链锚定在系统内置根证书库，导致 Surge、Loon、Stash、Shadowrocket、Quantumult X、Egern 等所有代理工具签发的用户自签 MITM 根证书均被拒连（日志输出 `Rejecting TLS chain not anchored to a system root for host: %{public}s`）。
+
+- **非越狱设备**：目前在代理与脚本层无法绕过，仅支持 **iOS 27.3（`24C69`）**。
+- **恢复官方千问**：暂时停用 SAIR，或将 `prod-yabuli.qianwen.com` 移出客户端的 MITM 域名列表即可恢复官方原生千问。
+- **安全风险提示**：iOS 27.3.1 修复了含在野利用风险的高危安全漏洞（`CVE-2026-145459` / `CVE-2026-114015` / `CVE-2026-145443`），是否降级请自行权衡安全风险。更多分析见 [Issue #3](https://github.com/boitar/sair/issues/3) 与 [`docs/protocol_analysis.md`](docs/protocol_analysis.md)。
 </details>
 
 ## 免责声明

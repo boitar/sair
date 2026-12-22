@@ -4,7 +4,7 @@
 
 <br />
 
-[![Platform](https://img.shields.io/badge/iOS-27.3%2B-A855F7?style=flat-square&logo=apple&logoColor=white)](#prerequisites)
+[![Platform](https://img.shields.io/badge/iOS-27.3_(24C69)-A855F7?style=flat-square&logo=apple&logoColor=white)](#prerequisites)
 [![Surge](https://img.shields.io/badge/Surge-Module-38BDF8?style=flat-square)](#manual-surge-module-installation)
 [![Loon](https://img.shields.io/badge/Loon-Plugin-8B5CF6?style=flat-square)](#manual-loon-plugin-installation)
 [![Stash](https://img.shields.io/badge/Stash-Override-10B981?style=flat-square)](#manual-stash-override-installation)
@@ -18,7 +18,7 @@
 
 <p align="center">
   <b>Your Intelligence. Your Models.</b><br />
-  A lightweight, zero-dependency model router for Mainland China Apple Intelligence (iOS 27.3+) across major iOS proxy clients.
+  A lightweight, zero-dependency model router for Mainland China Apple Intelligence (iOS 27.3 (24C69) only; 27.3.1+ is no longer supported) across major iOS proxy clients.
 </p>
 
 <p align="center">
@@ -38,6 +38,16 @@
 </div>
 
 ---
+
+> [!WARNING]
+> **iOS 27.3.1 (`24C101`) / macOS 27.3.1 Compatibility Warning ([#3](https://github.com/boitar/sair/issues/3))**
+>
+> Starting with **iOS 27.3.1 (`24C101`)** and **macOS 27.3.1** (released 2026-12-21), Apple updated the private `Anvil.framework` to `112.0.1` and introduced `Anvil.SystemTrustedRootsSessionDelegate`, which enforces that TLS certificate chains must anchor to the built-in **System Trust Store**. This blocks all user-installed MITM root CAs from local proxy tools (system log: `Rejecting TLS chain not anchored to a system root`; UI error: "Model Unavailable").
+>
+> - **Current status**: There is currently no proxy- or script-layer workaround on non-jailbroken iOS 27.3.1+ devices. SAIR currently supports **iOS 27.3 (`24C69`)** only.
+> - **Temporary workaround for upgraded users**: To restore native Qwen, temporarily **disable SAIR** or remove `prod-yabuli.qianwen.com` from your proxy client's MITM hostname list.
+> - **Security patch notice**: iOS 27.3.1 fixes high-severity security vulnerabilities with in-the-wild exploitation risks (`CVE-2026-145459` / `CVE-2026-114015` / `CVE-2026-145443`). Weigh the security risks carefully before deciding whether to downgrade.
+> - **Tracking & technical details**: See [https://github.com/boitar/sair/issues/3](https://github.com/boitar/sair/issues/3).
 
 ## Overview
 
@@ -100,7 +110,7 @@ See [`docs/protocol_analysis.md`](docs/protocol_analysis.md) for the complete to
 
 ### Prerequisites
 
-1. **Device and OS**: An iPhone or iPad running iOS 27.3+ with Mainland China Apple Intelligence enabled.
+1. **Device and OS**: An iPhone or iPad running **iOS 27.3 (24C69)** with Mainland China Apple Intelligence enabled (**27.3.1+ is no longer supported**; see the warning above and [Issue #3](https://github.com/boitar/sair/issues/3)).
 2. **Proxy client**: Surge iOS 5.x+, Loon 3.5.1+, Stash 2.5+, Shadowrocket, Quantumult X 1.0.30+, or Egern with **MITM** and **Scripting/Rewrite** enabled.
 3. **Certificate trust**: Fully trust the selected client's MITM CA certificate under *Settings → General → About → Certificate Trust Settings*.
 4. **Provider credentials**: An upstream service and API key compatible with OpenAI `/v1/chat/completions`.
@@ -368,6 +378,17 @@ Make sure the selected client's MITM is enabled, `prod-yabuli.qianwen.com` is in
 <br />
 
 Surge, Loon, Stash, Shadowrocket, Quantumult X, and Egern are all fully adapted with dedicated configuration files and unified runtime polyfills. You can import directly from the matrix above.
+</details>
+
+<details>
+<summary><b>4. Why does iOS 27.3.1 show "Model Unavailable" or log "Rejecting TLS chain not anchored to a system root"?</b></summary>
+<br />
+
+This is an OS-level restriction introduced in iOS 27.3.1 (`24C101`) and macOS 27.3.1: `/System/Library/PrivateFrameworks/Anvil.framework/Anvil` (`112.0.1`) adds `Anvil.SystemTrustedRootsSessionDelegate`, which calls `SecTrustStoreForDomain` / `SecTrustStoreContains` to require TLS certificate chains anchored to the built-in System Trust Store. All user-installed MITM root CAs issued by local proxy tools (Surge, Loon, Stash, Shadowrocket, Quantumult X, and Egern) are rejected with `Rejecting TLS chain not anchored to a system root for host: %{public}s`.
+
+- **Non-jailbroken devices**: No proxy- or script-layer bypass is currently available; only **iOS 27.3 (`24C69`)** is supported.
+- **Restore official Qwen**: Temporarily disable SAIR or remove `prod-yabuli.qianwen.com` from your client's MITM hostname list.
+- **Security reminder**: iOS 27.3.1 patches high-severity security vulnerabilities with active exploitation risks (`CVE-2026-145459` / `CVE-2026-114015` / `CVE-2026-145443`). Weigh security implications carefully before considering a downgrade. See [Issue #3](https://github.com/boitar/sair/issues/3) and [`docs/protocol_analysis.md`](docs/protocol_analysis.md) for details.
 </details>
 
 ## Disclaimer

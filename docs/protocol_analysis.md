@@ -25,7 +25,9 @@ Contrary to Apple's Private Cloud Compute (PCC) model used for first-party found
 ### Key Network Characteristics
 * **Endpoint**: `https://prod-yabuli.qianwen.com/v1/sessions/responses`
 * **Transport**: HTTPS (HTTP/1.1 & HTTP/2 over TLS 1.3).
-* **SSL Pinning**: **None detected**. Standard iOS system certificate trust store is honored, allowing transparent Surge MITM decryption.
+* **SSL Pinning**:
+  * **iOS 27.3 (`24C69`)**: `/System/Library/PrivateFrameworks/Anvil.framework/Anvil` (`112.0.0`) honors user-trusted MITM root CAs in the standard iOS certificate trust store, allowing transparent MITM decryption by local proxy clients.
+  * **iOS 27.3.1 (`24C101`) / macOS 27.3.1+**: `Anvil.framework` (`112.0.1`, released 2026-12-21) introduces `Anvil.SystemTrustedRootsSessionDelegate`, which enforces via `SecTrustStoreForDomain` / `SecTrustStoreContains` that the TLS certificate chain must be anchored to the built-in System Trust Store. User-installed MITM root CAs are rejected with `Rejecting TLS chain not anchored to a system root for host: %{public}s` (see [Issue #3](https://github.com/boitar/sair/issues/3)).
 * **Payload Format**: `application/json` (Request) and `text/event-stream; charset=utf-8` (Response).
 
 ---

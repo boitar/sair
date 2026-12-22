@@ -20,6 +20,12 @@
       --tag-text: #7dd3fc;
       --tab-active-bg: rgba(255, 255, 255, 0.1);
       --code-bg: rgba(0, 0, 0, 0.4);
+      --warn-bg: rgba(245, 158, 11, 0.09);
+      --warn-border: rgba(245, 158, 11, 0.28);
+      --warn-title: #fbbf24;
+      --warn-text: #e2e8f0;
+      --warn-link: #fbbf24;
+      --warn-code-bg: rgba(245, 158, 11, 0.16);
     }
     @media (prefers-color-scheme: light) {
       :root {
@@ -36,6 +42,12 @@
         --tag-text: #0284c7;
         --tab-active-bg: #ffffff;
         --code-bg: #e2e8f0;
+        --warn-bg: rgba(254, 243, 199, 0.72);
+        --warn-border: rgba(217, 119, 6, 0.32);
+        --warn-title: #92400e;
+        --warn-text: #78350f;
+        --warn-link: #b45309;
+        --warn-code-bg: rgba(217, 119, 6, 0.12);
       }
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -83,6 +95,55 @@
     .subtitle {
       color: var(--text-muted);
       font-size: 0.95rem;
+    }
+    .compat-banner {
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-border);
+      border-radius: 14px;
+      padding: 14px 16px;
+      margin-bottom: 1.25rem;
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+    }
+    .compat-icon {
+      flex-shrink: 0;
+      color: var(--warn-title);
+      margin-top: 2px;
+      display: flex;
+      align-items: center;
+    }
+    .compat-content {
+      min-width: 0;
+      font-size: 0.85rem;
+      line-height: 1.55;
+      color: var(--warn-text);
+    }
+    .compat-title {
+      font-weight: 600;
+      color: var(--warn-title);
+      margin-bottom: 4px;
+      font-size: 0.875rem;
+    }
+    .compat-desc code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.78rem;
+      background: var(--warn-code-bg);
+      padding: 1px 5px;
+      border-radius: 5px;
+      overflow-wrap: anywhere;
+    }
+    .compat-desc a {
+      color: var(--warn-link);
+      font-weight: 600;
+      text-decoration: underline;
+      text-underline-offset: 2px;
+      white-space: nowrap;
+    }
+    .compat-desc a:hover {
+      opacity: 0.85;
     }
     .card {
       background: var(--card-bg);
@@ -279,6 +340,19 @@
     <div class="badge">SAIR v1.2.1 · 国行 Apple 智能重写模组</div>
     <h1>客户端安装链接</h1>
     <p class="subtitle">点击下方一键安装直接唤醒客户端，或复制链接手动导入</p>
+  </div>
+
+  <div class="compat-banner" role="note" aria-label="iOS 版本兼容性提示">
+    <div class="compat-icon" aria-hidden="true">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
+    </div>
+    <div class="compat-content">
+      <div class="compat-title">兼容性提示：当前仅支持 iOS 27.3 (24C69)</div>
+      <p class="compat-desc">
+        <strong>iOS 27.3.1+</strong> 已被系统 <code>Anvil.framework</code> 阻断用户 MITM 根证书，代理层暂无绕过方案。已升级用户请关闭 SAIR 或将 <code>prod-yabuli.qianwen.com</code> 移出 MITM 列表以恢复官方千问。
+        <a href="https://github.com/boitar/sair/issues/3" target="_blank" rel="noopener noreferrer">查看详情 (#3) →</a>
+      </p>
+    </div>
   </div>
 
   <div class="card">
